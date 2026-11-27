@@ -51,7 +51,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // إعادة فحص best-effort عند العودة: تعكس أي إجبار جديد من الخادم.
     if (state == AppLifecycleState.resumed) {
-      AppRouter.gate.recheck();
+      AppRouter.gate.ensureFresh(maxAge: Duration.zero);
     }
   }
 

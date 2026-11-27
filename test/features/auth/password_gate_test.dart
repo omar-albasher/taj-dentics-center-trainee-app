@@ -211,5 +211,131 @@ void main() {
       // checking + clear
       expect(notifications, 2);
     });
+
+    test('ensureFresh when unknown invokes check() and updates lastCheckedAt', () async {
+      var calls = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          return false;
+        },
+      );
+
+      expect(gate.status, PasswordGateStatus.unknown);
+      expect(gate.lastCheckedAt, isNull);
+
+      await gate.ensureFresh(timeout: const Duration(seconds: 1));
+      expect(calls, 1);
+      expect(gate.status, PasswordGateStatus.clear);
+      expect(gate.lastCheckedAt, isNotNull);
+    });
+
+    test('ensureFresh awaits active in-flight check future instead of returning early', () async {
+      final completer = Completer<bool>();
+      final gate = PasswordGate(fetch: () => completer.future);
+
+      final checkFuture = gate.check();
+      expect(gate.isFetching, isTrue);
+      expect(gate.status, PasswordGateStatus.checking);
+
+      var ensureFreshFinished = false;
+      final freshFuture = gate.ensureFresh(timeout: const Duration(seconds: 2)).then((_) {
+        ensureFreshFinished = true;
+      });
+
+      // While completer is unresolved, ensureFresh must NOT have finished yet
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ensureFreshFinished, isFalse);
+
+      // Complete with mustChange = true
+      completer.complete(true);
+      await checkFuture;
+      await freshFuture;
+
+      expect(ensureFreshFinished, isTrue);
+      expect(gate.status, PasswordGateStatus.mustChange);
+      expect(gate.lastCheckedAt, isNotNull);
+    });
+
+    test('ensureFresh respects injectable short timeout and does not hang if fetch hangs', () async {
+      final completer = Completer<bool>();
+      final gate = PasswordGate(fetch: () => completer.future);
+
+      final checkFuture = gate.check();
+      // Wait with 30ms timeout
+      final stopwatch = Stopwatch()..start();
+      await gate.ensureFresh(timeout: const Duration(milliseconds: 30));
+      stopwatch.stop();
+
+      // Ensure it returned quickly within ~100ms and did not hang
+      expect(stopwatch.elapsedMilliseconds, lessThan(300));
+      // Background check is still in flight
+      expect(gate.isFetching, isTrue);
+
+      completer.complete(false);
+      await checkFuture;
+    });
+
+    test('ensureFresh skips network call if status is clear and fresh within maxAge', () async {
+      var calls = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          return false;
+        },
+      );
+
+      await gate.check();
+      expect(calls, 1);
+      final firstCheckTime = gate.lastCheckedAt;
+
+      await gate.ensureFresh(maxAge: const Duration(minutes: 5));
+      expect(calls, 1); // No new call
+      expect(gate.lastCheckedAt, firstCheckTime);
+    });
+
+    test('ensureFresh skips network call if status is mustChange and fresh within maxAge', () async {
+      var calls = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          return true;
+        },
+      );
+
+      await gate.check();
+      expect(calls, 1);
+      expect(gate.status, PasswordGateStatus.mustChange);
+
+      await gate.ensureFresh(maxAge: const Duration(minutes: 5));
+      expect(calls, 1); // No new call
+    });
+
+    test('ensureFresh triggers recheck if maxAge has elapsed', () async {
+      var calls = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          return false;
+        },
+      );
+
+      await gate.check();
+      expect(calls, 1);
+
+      await gate.ensureFresh(maxAge: Duration.zero);
+      expect(calls, 2);
+    });
+
+    test('reset clears lastCheckedAt and status to unknown', () async {
+      final gate = PasswordGate(fetch: () async => false);
+      await gate.check();
+      expect(gate.status, PasswordGateStatus.clear);
+      expect(gate.lastCheckedAt, isNotNull);
+
+      gate.reset();
+      expect(gate.status, PasswordGateStatus.unknown);
+      expect(gate.lastCheckedAt, isNull);
+    });
   });
 }

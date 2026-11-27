@@ -18,10 +18,14 @@ class PasswordGate extends ChangeNotifier {
   final Duration _timeout;
   PasswordGateStatus _status = PasswordGateStatus.unknown;
   bool _inFlight = false;
+  Future<void>? _activeCheckFuture;
+  DateTime? _lastCheckedAt;
 
   PasswordGateStatus get status => _status;
   bool get isFetching => _inFlight;
   Duration get timeout => _timeout;
+  DateTime? get lastCheckedAt => _lastCheckedAt;
+  Future<void>? get activeCheckFuture => _activeCheckFuture;
 
   static Future<bool> _fetchFromServer() async {
     final res = await Supabase.instance.client.rpc('get_my_password_state');
@@ -30,7 +34,14 @@ class PasswordGate extends ChangeNotifier {
 
   /// فحص fail-closed: أي فشل يترك الحالة [error] فيحجب التطبيق خلف شاشة إعادة المحاولة.
   Future<void> check() async {
-    if (_inFlight) return;
+    final active = _activeCheckFuture;
+    if (active != null) return active;
+    final future = _runCheck();
+    _activeCheckFuture = future;
+    return future;
+  }
+
+  Future<void> _runCheck() async {
     _inFlight = true;
     _status = PasswordGateStatus.checking;
     notifyListeners();
@@ -39,10 +50,12 @@ class PasswordGate extends ChangeNotifier {
       _status = mustChange
           ? PasswordGateStatus.mustChange
           : PasswordGateStatus.clear;
+      _lastCheckedAt = DateTime.now();
     } catch (_) {
       _status = PasswordGateStatus.error;
     } finally {
       _inFlight = false;
+      _activeCheckFuture = null;
       notifyListeners();
     }
   }
@@ -51,15 +64,24 @@ class PasswordGate extends ChangeNotifier {
   /// - إذا كانت الحالة السابقة [error]، يُعاد الفحص تلقائياً للتعافي إذا استُعيدت الشبكة.
   /// - إذا كانت [clear]، فإن فشل الشبكة يحتفظ بـ [clear] بدل قفل المستخدم.
   Future<void> recheck() async {
-    if (_inFlight || _status == PasswordGateStatus.unknown) {
+    final active = _activeCheckFuture;
+    if (active != null) return active;
+    if (_status == PasswordGateStatus.unknown) {
       return;
     }
+    final future = _runRecheck();
+    _activeCheckFuture = future;
+    return future;
+  }
+
+  Future<void> _runRecheck() async {
     _inFlight = true;
     try {
       final mustChange = await _fetch().timeout(_timeout);
       final next = mustChange
           ? PasswordGateStatus.mustChange
           : PasswordGateStatus.clear;
+      _lastCheckedAt = DateTime.now();
       if (next != _status) {
         _status = next;
         notifyListeners();
@@ -68,16 +90,56 @@ class PasswordGate extends ChangeNotifier {
       // يُحتفظ بالحالة السابقة (لا نقفل المستخدم إذا كان clear، ولا نغير error إذا فشل)
     } finally {
       _inFlight = false;
+      _activeCheckFuture = null;
+    }
+  }
+
+  /// يضمن أن حالة البوابة محدثة ضمن [maxAge] ومقيدة بمهلة قصيرة [timeout].
+  ///
+  /// - إذا كان هناك فحص جارٍ حالياً، ينتظر نفس الـ [Future] الجاري مقيداً بمهلة [timeout].
+  /// - إذا كانت الحالة حديثة ضمن [maxAge] ومستقرة ([clear] أو [mustChange])، يعود فوراً.
+  /// - إذا كانت الحالة [unknown]، يستدعي [check] (لأن [recheck] تتجاهل unknown) وينتظر نفس الـ Future.
+  /// - في سائر الحالات، يستدعي [recheck] وينتظر نفس الـ Future مقيداً بالمهلة.
+  Future<void> ensureFresh({
+    Duration maxAge = const Duration(minutes: 5),
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final active = _activeCheckFuture;
+    if (active != null) {
+      try {
+        await active.timeout(timeout);
+      } catch (_) {
+        // حماية المهلة لمنع تعليق النقر
+      }
+      return;
+    }
+
+    final last = _lastCheckedAt;
+    final isFresh = last != null && DateTime.now().difference(last) < maxAge;
+    if (isFresh &&
+        (_status == PasswordGateStatus.clear ||
+            _status == PasswordGateStatus.mustChange)) {
+      return;
+    }
+
+    final call =
+        (_status == PasswordGateStatus.unknown) ? check() : recheck();
+    try {
+      await call.timeout(timeout);
+    } catch (_) {
+      // حماية المهلة
     }
   }
 
   /// يُستدعى فقط بعد نجاح `complete_password_change()`.
   void markCleared() {
     _status = PasswordGateStatus.clear;
+    _lastCheckedAt = DateTime.now();
     notifyListeners();
   }
 
   void reset() {
+    _lastCheckedAt = null;
     if (_status == PasswordGateStatus.unknown && !_inFlight) return;
     _status = PasswordGateStatus.unknown;
     notifyListeners();

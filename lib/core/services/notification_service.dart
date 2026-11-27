@@ -2,8 +2,11 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../features/auth/domain/password_gate.dart';
 import '../router/app_router.dart';
 
 @pragma('vm:entry-point')
@@ -127,7 +130,7 @@ class NotificationService {
     if (initialMessage != null) {
       final route = initialMessage.data['route'] as String?;
       if (route != null) {
-        Future.delayed(const Duration(milliseconds: 500), () {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
           _handleNavigation(route);
         });
       }
@@ -204,17 +207,38 @@ class NotificationService {
     }
   }
 
-  void _handleNavigation(String route) {
-    const allowedRoutes = [
-      '/home',
-      '/payments',
-      '/surveys',
-      '/courses',
-      '/course-materials',
-    ];
-
-    if (allowedRoutes.contains(route)) {
-      AppRouter.router.push(route);
-    }
+  Future<void> _handleNavigation(String route) async {
+    await handleNotificationNavigation(
+      route: route,
+      gate: AppRouter.gate,
+      router: AppRouter.router,
+    );
   }
+}
+
+const allowedNotificationRoutes = <String>[
+  '/home',
+  '/payments',
+  '/surveys',
+  '/courses',
+  '/course-materials',
+];
+
+/// قرار ما بعد الفحص والتوجيه — معزول ومتاح للاختبار المستقل دون الحاجة لـ Firebase.
+Future<void> handleNotificationNavigation({
+  required String route,
+  required PasswordGate gate,
+  required GoRouter router,
+  Duration timeout = const Duration(seconds: 3),
+  Duration maxAge = const Duration(minutes: 5),
+  List<String> allowedRoutes = allowedNotificationRoutes,
+}) async {
+  if (!allowedRoutes.contains(route)) return;
+
+  await gate.ensureFresh(
+    maxAge: maxAge,
+    timeout: timeout,
+  );
+
+  router.push(route);
 }
