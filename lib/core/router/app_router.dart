@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../features/auth/domain/password_gate.dart';
 import '../../features/auth/presentation/login_screen.dart';
 import '../../features/auth/presentation/change_password_screen.dart';
+import '../../features/auth/presentation/password_check_screen.dart';
 import '../../features/intro/presentation/intro_screen.dart';
 import '../../features/home/presentation/home_screen.dart';
 import '../../features/attendance/presentation/qr_scanner_screen.dart';
@@ -19,15 +21,16 @@ class AppRouter {
 
   static bool hasSeenIntro = false;
 
-  /// حالة إجبار تغيير كلمة المرور. تُجلب بعد الدخول أو عند الإقلاع بجلسة محفوظة،
-  /// وتبقى [passwordStateChecked] false حتى تُعرف الحالة (فيُؤجَّل التوجيه).
-  static bool passwordStateChecked = false;
-  static bool mustChangePassword = false;
+  /// مصدر الحقيقة الوحيد لحالة إجبار تغيير كلمة المرور.
+  /// يبقى [PasswordGateStatus.unknown] حتى ينجح الفحص؛ والراوتر يحجب
+  /// كل المسارات خلف /password-check ما دامت الحالة غير معروفة أو فاشلة.
+  static final PasswordGate gate = PasswordGate();
 
-  static const intro = '/intro';
-  static const login = '/login';
-  static const changePassword = '/change-password';
-  static const home = '/home';
+  static const intro = passwordRouteIntro;
+  static const login = passwordRouteLogin;
+  static const passwordCheck = passwordRouteCheck;
+  static const changePassword = passwordRouteChange;
+  static const home = passwordRouteHome;
   static const qrScanner = '/qr-scanner';
   static const courses = '/courses';
   static const courseMaterials = '/course-materials';
@@ -36,45 +39,31 @@ class AppRouter {
   static const surveys = '/surveys';
   static const surveyForm = '/survey-form';
 
+  static final _AuthNotifier _authNotifier = _AuthNotifier();
+
   static final router = GoRouter(
     initialLocation: home,
     redirect: (context, state) {
       final session = Supabase.instance.client.auth.currentSession;
-      final isIntro = state.matchedLocation == intro;
-      final isLogin = state.matchedLocation == login;
+      final role = session == null
+          ? null
+          : ((session.user.userMetadata ?? const {})['role'] ??
+              session.user.appMetadata['role']) as String?;
 
-      // إذا لم يشاهد المقدمة بعد ولم يكن مسجل الدخول، وجّهه للمقدمة
-      if (!hasSeenIntro && session == null) {
-        return isIntro ? null : intro;
+      if (session != null && (role == 'admin' || role == 'reception')) {
+        Supabase.instance.client.auth.signOut();
+        return login;
       }
 
-      // إذا كان بمسار المقدمة وقد شاهدها مسبقاً
-      if (isIntro) {
-        return session != null ? home : login;
-      }
-
-      if (session == null && !isLogin) return login;
-      if (session != null) {
-        final role = (session.user.userMetadata ?? const {})['role'] ??
-            session.user.appMetadata['role'];
-        if (role == 'admin' || role == 'reception') {
-          Supabase.instance.client.auth.signOut();
-          return login;
-        }
-
-        // لا نوجّه قبل معرفة حالة كلمة المرور (تُجلب بعد الدخول أو عند الإقلاع)
-        if (!passwordStateChecked) return null;
-
-        final isChangePassword = state.matchedLocation == changePassword;
-        if (mustChangePassword) {
-          return isChangePassword ? null : changePassword;
-        }
-        if (isChangePassword) return home;
-        if (isLogin) return home;
-      }
-      return null;
+      return resolveAuthRedirect(
+        location: state.matchedLocation,
+        hasSession: session != null,
+        role: role,
+        hasSeenIntro: hasSeenIntro,
+        passwordStatus: gate.status,
+      );
     },
-    refreshListenable: _AuthNotifier(),
+    refreshListenable: Listenable.merge([_authNotifier, gate]),
     routes: [
       GoRoute(
         path: intro,
@@ -83,6 +72,10 @@ class AppRouter {
       GoRoute(
         path: login,
         builder: (_, __) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: passwordCheck,
+        builder: (_, __) => const PasswordCheckScreen(),
       ),
       GoRoute(
         path: changePassword,
@@ -170,8 +163,7 @@ class _AuthNotifier extends ChangeNotifier {
   _AuthNotifier() {
     _subscription = Supabase.instance.client.auth.onAuthStateChange.listen((state) {
       if (state.session == null) {
-        AppRouter.passwordStateChecked = false;
-        AppRouter.mustChangePassword = false;
+        AppRouter.gate.reset();
       }
       notifyListeners();
     });

@@ -7,6 +7,7 @@ import '../../../core/router/app_router.dart';
 import '../../../core/utils/responsive.dart';
 import '../../../core/utils/app_error_handler.dart';
 import '../../../core/services/notification_service.dart';
+import '../domain/password_gate.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -49,30 +50,29 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
-      final requiresChange =
-          await Supabase.instance.client.rpc('get_my_password_state');
-      AppRouter.passwordStateChecked = true;
-      AppRouter.mustChangePassword = requiresChange == true;
+      await AppRouter.gate.check();
 
-      await NotificationService.instance.registerDeviceToken();
+      try {
+        await NotificationService.instance.registerDeviceToken();
+      } catch (_) {
+        // فشل تجهيز الإشعارات لا يمنع الدخول
+      }
 
       if (!mounted) return;
       context.go(
-        AppRouter.mustChangePassword ? AppRouter.changePassword : AppRouter.home,
+        switch (AppRouter.gate.status) {
+          PasswordGateStatus.clear => AppRouter.home,
+          PasswordGateStatus.mustChange => AppRouter.changePassword,
+          PasswordGateStatus.unknown ||
+          PasswordGateStatus.checking ||
+          PasswordGateStatus.error =>
+            AppRouter.passwordCheck,
+        },
       );
     } on AuthException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppErrorHandler.friendlyMessage(e)), backgroundColor: AppColors.error),
-        );
-      }
-    } on PostgrestException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('تعذر التحقق من حالة كلمة المرور، يرجى إعادة المحاولة'),
-            backgroundColor: AppColors.error,
-          ),
         );
       }
     } catch (e) {

@@ -52,8 +52,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
       // يرفض الخادم الإغلاق إن لم يكن auth.users.updated_at أحدث من وقت الإجبار
       await Supabase.instance.client.rpc('complete_password_change');
 
-      AppRouter.mustChangePassword = false;
-      AppRouter.passwordStateChecked = true;
+      AppRouter.gate.markCleared();
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

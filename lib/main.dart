@@ -27,8 +27,33 @@ void main() async {
   runApp(const ProviderScope(child: App()));
 }
 
-class App extends StatelessWidget {
+class App extends StatefulWidget {
   const App({super.key});
+
+  @override
+  State<App> createState() => _AppState();
+}
+
+class _AppState extends State<App> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // إعادة فحص best-effort عند العودة: تعكس أي إجبار جديد من الخادم.
+    if (state == AppLifecycleState.resumed) {
+      AppRouter.gate.recheck();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
