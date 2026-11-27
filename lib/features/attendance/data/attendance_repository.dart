@@ -42,10 +42,17 @@ class AttendanceRepository {
       return {'success': false, 'error': errorMsg};
     } catch (_) {
       // Network connectivity failure or offline -> enqueue locally
-      await _queueService.enqueue(
+      final enqueued = await _queueService.enqueue(
         qrToken: qrToken,
         scannedAt: scannedAt,
       );
+
+      if (!enqueued) {
+        return {
+          'success': false,
+          'error': 'تعذر حفظ الحضور في وضع عدم الاتصال لعدم توفر جلسة مستخدم نشطة',
+        };
+      }
 
       return {
         'success': true,

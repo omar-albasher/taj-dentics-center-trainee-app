@@ -10,6 +10,7 @@ import 'package:trainee_app/features/payments/presentation/widgets/payment_recei
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    AttendanceQueueService.instance.mockUserId = 'test-user-1';
   });
 
   group('NextSessionCard tests', () {
@@ -224,6 +225,7 @@ void main() {
       final now = DateTime(2026, 10, 24, 10, 15);
       final item = QueuedAttendance(
         id: '123456789',
+        userId: 'test-user-1',
         qrToken: 'test-token-uuid',
         scannedAt: now,
         retryCount: 2,
@@ -231,12 +233,14 @@ void main() {
 
       final json = item.toJson();
       expect(json['id'], '123456789');
+      expect(json['user_id'], 'test-user-1');
       expect(json['qr_token'], 'test-token-uuid');
       expect(json['scanned_at'], now.toIso8601String());
       expect(json['retry_count'], 2);
 
       final revived = QueuedAttendance.fromJson(json);
       expect(revived.id, item.id);
+      expect(revived.userId, item.userId);
       expect(revived.qrToken, item.qrToken);
       expect(revived.scannedAt, item.scannedAt);
       expect(revived.retryCount, item.retryCount);
@@ -246,17 +250,20 @@ void main() {
       final service = AttendanceQueueService.instance;
       final now = DateTime.now();
 
-      await service.enqueue(qrToken: 'token-abc', scannedAt: now);
+      final firstOk = await service.enqueue(qrToken: 'token-abc', scannedAt: now);
+      expect(firstOk, isTrue);
       var count = await service.getPendingCount();
       expect(count, 1);
 
-      // Duplicate scan of same token shouldn't create new queue entry
-      await service.enqueue(qrToken: 'token-abc', scannedAt: now);
+      // Duplicate scan of same token shouldn't create new queue entry but returns true (idempotent success)
+      final dupOk = await service.enqueue(qrToken: 'token-abc', scannedAt: now);
+      expect(dupOk, isTrue);
       count = await service.getPendingCount();
       expect(count, 1);
 
       // Second unique token increments queue
-      await service.enqueue(qrToken: 'token-def', scannedAt: now);
+      final secondOk = await service.enqueue(qrToken: 'token-def', scannedAt: now);
+      expect(secondOk, isTrue);
       count = await service.getPendingCount();
       expect(count, 2);
     });

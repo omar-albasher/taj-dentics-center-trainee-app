@@ -10,9 +10,10 @@ import '../domain/password_gate.dart';
 /// شاشة حجب fail-closed: تظهر لأي جلسة مجهولة الحالة أو عند فشل الفحص،
 /// فلا يمكن الوصول لأي مسار آخر قبل معرفة حالة كلمة المرور.
 class PasswordCheckScreen extends StatefulWidget {
-  const PasswordCheckScreen({super.key, this.gate});
+  const PasswordCheckScreen({super.key, this.gate, this.next});
 
   final PasswordGate? gate;
+  final String? next;
 
   @override
   State<PasswordCheckScreen> createState() => _PasswordCheckScreenState();
@@ -53,7 +54,10 @@ class _PasswordCheckScreenState extends State<PasswordCheckScreen> {
     switch (_gate.status) {
       case PasswordGateStatus.clear:
         _navigated = true;
-        context.go(AppRouter.home);
+        final nextParam = widget.next ??
+            (mounted ? GoRouterState.of(context).uri.queryParameters['next'] : null);
+        final target = resolveSafeNextRoute(nextParam);
+        context.go(target);
       case PasswordGateStatus.mustChange:
         _navigated = true;
         context.go(AppRouter.changePassword);
@@ -113,6 +117,17 @@ class _PasswordCheckScreenState extends State<PasswordCheckScreen> {
                           color: AppColors.textPrimary,
                           fontFamily: 'Cairo',
                           fontSize: Responsive.fontSize(context, 14),
+                        ),
+                      ),
+                      SizedBox(height: Responsive.spacing(context, 20)),
+                      TextButton(
+                        onPressed: _logout,
+                        child: const Text(
+                          'تسجيل الخروج',
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontFamily: 'Cairo',
+                          ),
                         ),
                       ),
                     ] else if (isError) ...[

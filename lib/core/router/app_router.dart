@@ -55,12 +55,18 @@ class AppRouter {
         return login;
       }
 
+      final uri = state.uri;
+      final next = uri.queryParameters['next'];
+
       return resolveAuthRedirect(
-        location: state.matchedLocation,
+        location: state.matchedLocation == passwordCheck
+            ? uri.toString()
+            : state.matchedLocation,
         hasSession: session != null,
         role: role,
         hasSeenIntro: hasSeenIntro,
         passwordStatus: gate.status,
+        next: next,
       );
     },
     refreshListenable: Listenable.merge([_authNotifier, gate]),
@@ -75,7 +81,10 @@ class AppRouter {
       ),
       GoRoute(
         path: passwordCheck,
-        builder: (_, __) => const PasswordCheckScreen(),
+        builder: (context, state) {
+          final next = state.uri.queryParameters['next'];
+          return PasswordCheckScreen(next: next);
+        },
       ),
       GoRoute(
         path: changePassword,
@@ -164,6 +173,8 @@ class _AuthNotifier extends ChangeNotifier {
     _subscription = Supabase.instance.client.auth.onAuthStateChange.listen((state) {
       if (state.session == null) {
         AppRouter.gate.reset();
+      } else if (state.event == AuthChangeEvent.tokenRefreshed) {
+        AppRouter.gate.recheck();
       }
       notifyListeners();
     });

@@ -6,14 +6,21 @@ import 'package:go_router/go_router.dart';
 import 'package:trainee_app/features/auth/domain/password_gate.dart';
 import 'package:trainee_app/features/auth/presentation/password_check_screen.dart';
 
-Widget _harness(PasswordGate gate, {String initialLocation = '/password-check'}) {
+Widget _harness(
+  PasswordGate gate, {
+  String initialLocation = '/password-check',
+  String? next,
+}) {
   final router = GoRouter(
     initialLocation: initialLocation,
     refreshListenable: gate,
     routes: [
       GoRoute(
         path: '/password-check',
-        builder: (_, __) => PasswordCheckScreen(gate: gate),
+        builder: (_, state) => PasswordCheckScreen(
+          gate: gate,
+          next: next ?? state.uri.queryParameters['next'],
+        ),
       ),
       GoRoute(
         path: '/home',
@@ -23,6 +30,10 @@ Widget _harness(PasswordGate gate, {String initialLocation = '/password-check'})
         path: '/change-password',
         builder: (_, __) => const Scaffold(body: Text('CHANGE')),
       ),
+      GoRoute(
+        path: '/payments',
+        builder: (_, __) => const Scaffold(body: Text('PAYMENTS')),
+      ),
     ],
   );
   return MaterialApp.router(routerConfig: router);
@@ -30,7 +41,7 @@ Widget _harness(PasswordGate gate, {String initialLocation = '/password-check'})
 
 void main() {
   group('PasswordCheckScreen (Phase #40 fail-closed gate)', () {
-    testWidgets('shows progress while the state is being fetched',
+    testWidgets('shows progress and logout button while state is being fetched',
         (tester) async {
       final completer = Completer<bool>();
       final gate = PasswordGate(fetch: () => completer.future);
@@ -40,6 +51,7 @@ void main() {
 
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(find.text('جارٍ التحقق من حالة كلمة المرور...'), findsOneWidget);
+      expect(find.text('تسجيل الخروج'), findsOneWidget);
       expect(find.text('HOME'), findsNothing);
       expect(gate.status, PasswordGateStatus.checking);
 
@@ -47,6 +59,28 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('HOME'), findsOneWidget);
+    });
+
+    testWidgets('navigates to safe next destination on clear',
+        (tester) async {
+      final gate = PasswordGate(fetch: () async => false);
+
+      await tester.pumpWidget(_harness(gate, next: '/payments'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('PAYMENTS'), findsOneWidget);
+      expect(find.text('HOME'), findsNothing);
+    });
+
+    testWidgets('falls back to home when next parameter is malicious or invalid',
+        (tester) async {
+      final gate = PasswordGate(fetch: () async => false);
+
+      await tester.pumpWidget(_harness(gate, next: 'https://evil.com'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('HOME'), findsOneWidget);
+      expect(find.text('PAYMENTS'), findsNothing);
     });
 
     testWidgets('navigates to change-password when must_change is true',

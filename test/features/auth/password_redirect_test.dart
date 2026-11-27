@@ -86,16 +86,29 @@ void main() {
         PasswordGateStatus.checking,
         PasswordGateStatus.error,
       ]) {
-        test('$status blocks every safe route behind password-check', () {
-          for (final location in ['/home', '/payments', '/courses', '/surveys']) {
-            expect(
-              resolve(location: location, passwordStatus: status),
-              passwordRouteCheck,
-              reason: '$location must be blocked while $status',
-            );
-          }
+        test('$status blocks every safe route behind password-check and attaches next param', () {
+          expect(
+            resolve(location: '/home', passwordStatus: status),
+            passwordRouteCheck,
+          );
+          expect(
+            resolve(location: '/payments', passwordStatus: status),
+            '$passwordRouteCheck?next=%2Fpayments',
+          );
+          expect(
+            resolve(location: '/courses', passwordStatus: status),
+            '$passwordRouteCheck?next=%2Fcourses',
+          );
+          expect(
+            resolve(location: '/surveys', passwordStatus: status),
+            '$passwordRouteCheck?next=%2Fsurveys',
+          );
           expect(
             resolve(location: passwordRouteCheck, passwordStatus: status),
+            isNull,
+          );
+          expect(
+            resolve(location: '$passwordRouteCheck?next=%2Fpayments', passwordStatus: status),
             isNull,
           );
         });
@@ -134,10 +147,9 @@ void main() {
     });
 
     group('clear state', () {
-      test('sends login/check/change to home', () {
+      test('sends login and change-password to home', () {
         for (final location in [
           passwordRouteLogin,
-          passwordRouteCheck,
           passwordRouteChange,
         ]) {
           expect(
@@ -145,6 +157,54 @@ void main() {
             passwordRouteHome,
           );
         }
+      });
+
+      test('sends password-check without next to home', () {
+        expect(
+          resolve(location: passwordRouteCheck, passwordStatus: PasswordGateStatus.clear),
+          passwordRouteHome,
+        );
+      });
+
+      test('redirects password-check with valid next param to target route', () {
+        expect(
+          resolve(
+            location: '$passwordRouteCheck?next=%2Fpayments',
+            passwordStatus: PasswordGateStatus.clear,
+          ),
+          '/payments',
+        );
+        expect(
+          resolve(
+            location: '$passwordRouteCheck?next=%2Fcourses',
+            passwordStatus: PasswordGateStatus.clear,
+          ),
+          '/courses',
+        );
+        expect(
+          resolve(
+            location: '$passwordRouteCheck?next=%2Fcourse-materials',
+            passwordStatus: PasswordGateStatus.clear,
+          ),
+          '/course-materials',
+        );
+      });
+
+      test('rejects external or unapproved next redirects and falls back to home', () {
+        expect(
+          resolve(
+            location: '$passwordRouteCheck?next=https%3A%2F%2Fevil.com',
+            passwordStatus: PasswordGateStatus.clear,
+          ),
+          passwordRouteHome,
+        );
+        expect(
+          resolve(
+            location: '$passwordRouteCheck?next=%2Fadmin',
+            passwordStatus: PasswordGateStatus.clear,
+          ),
+          passwordRouteHome,
+        );
       });
 
       test('keeps app routes untouched', () {

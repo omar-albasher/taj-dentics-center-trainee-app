@@ -8,15 +8,20 @@ enum PasswordGateStatus { unknown, checking, clear, mustChange, error }
 /// يُحقن [fetch] في الاختبارات؛ الافتراضي يستدعي
 /// `get_my_password_state()` عبر جلسة Supabase الحالية.
 class PasswordGate extends ChangeNotifier {
-  PasswordGate({Future<bool> Function()? fetch})
-      : _fetch = fetch ?? _fetchFromServer;
+  PasswordGate({
+    Future<bool> Function()? fetch,
+    Duration timeout = const Duration(seconds: 10),
+  })  : _fetch = fetch ?? _fetchFromServer,
+        _timeout = timeout;
 
   final Future<bool> Function() _fetch;
+  final Duration _timeout;
   PasswordGateStatus _status = PasswordGateStatus.unknown;
   bool _inFlight = false;
 
   PasswordGateStatus get status => _status;
   bool get isFetching => _inFlight;
+  Duration get timeout => _timeout;
 
   static Future<bool> _fetchFromServer() async {
     final res = await Supabase.instance.client.rpc('get_my_password_state');
@@ -30,7 +35,7 @@ class PasswordGate extends ChangeNotifier {
     _status = PasswordGateStatus.checking;
     notifyListeners();
     try {
-      final mustChange = await _fetch();
+      final mustChange = await _fetch().timeout(_timeout);
       _status = mustChange
           ? PasswordGateStatus.mustChange
           : PasswordGateStatus.clear;
@@ -42,16 +47,16 @@ class PasswordGate extends ChangeNotifier {
     }
   }
 
-  /// إعادة فحص best-effort (عند عودة التطبيق للواجهة): فشل الشبكة
-  /// يحتفظ بآخر حالة معروفة بدل قفل المستخدم في منتصف استخدامه.
+  /// إعادة فحص best-effort (عند عودة التطبيق للواجهة أو تجديد التوكن):
+  /// - إذا كانت الحالة السابقة [error]، يُعاد الفحص تلقائياً للتعافي إذا استُعيدت الشبكة.
+  /// - إذا كانت [clear]، فإن فشل الشبكة يحتفظ بـ [clear] بدل قفل المستخدم.
   Future<void> recheck() async {
-    if (_inFlight ||
-        _status == PasswordGateStatus.unknown ||
-        _status == PasswordGateStatus.error) {
+    if (_inFlight || _status == PasswordGateStatus.unknown) {
       return;
     }
+    _inFlight = true;
     try {
-      final mustChange = await _fetch();
+      final mustChange = await _fetch().timeout(_timeout);
       final next = mustChange
           ? PasswordGateStatus.mustChange
           : PasswordGateStatus.clear;
@@ -60,7 +65,9 @@ class PasswordGate extends ChangeNotifier {
         notifyListeners();
       }
     } catch (_) {
-      // يُحتفظ بالحالة السابقة
+      // يُحتفظ بالحالة السابقة (لا نقفل المستخدم إذا كان clear، ولا نغير error إذا فشل)
+    } finally {
+      _inFlight = false;
     }
   }
 
@@ -83,6 +90,33 @@ const passwordRouteCheck = '/password-check';
 const passwordRouteChange = '/change-password';
 const passwordRouteHome = '/home';
 
+/// المسارات الداخلية المسموح التوجيه إليها بعد اجتياز الفحص لمنع التحويل المفتوح.
+const allowedInternalRedirectRoutes = <String>{
+  passwordRouteHome,
+  '/qr-scanner',
+  '/courses',
+  '/course-materials',
+  '/payments',
+  '/account-statement',
+  '/surveys',
+  '/survey-form',
+};
+
+bool isAllowedInternalRoute(String? route) {
+  if (route == null || route.isEmpty) return false;
+  final uri = Uri.tryParse(route);
+  if (uri == null) return false;
+  if (uri.hasScheme || uri.hasAuthority) return false;
+  return allowedInternalRedirectRoutes.contains(uri.path);
+}
+
+String resolveSafeNextRoute(String? next) {
+  if (isAllowedInternalRoute(next)) {
+    return next!;
+  }
+  return passwordRouteHome;
+}
+
 /// منطق التوجيه النقي — قابل للاختبار بلا Supabase.
 ///
 /// يجب أن تطابق الثوابت أعلاه مسارات [AppRouter].
@@ -92,11 +126,16 @@ String? resolveAuthRedirect({
   required String? role,
   required bool hasSeenIntro,
   required PasswordGateStatus passwordStatus,
+  String? next,
 }) {
-  final isIntro = location == passwordRouteIntro;
-  final isLogin = location == passwordRouteLogin;
-  final isCheck = location == passwordRouteCheck;
-  final isChange = location == passwordRouteChange;
+  final uri = Uri.tryParse(location);
+  final path = uri?.path ?? location;
+  final effectiveNext = next ?? uri?.queryParameters['next'];
+
+  final isIntro = path == passwordRouteIntro;
+  final isLogin = path == passwordRouteLogin;
+  final isCheck = path == passwordRouteCheck;
+  final isChange = path == passwordRouteChange;
 
   if (!hasSeenIntro && !hasSession) {
     return isIntro ? null : passwordRouteIntro;
@@ -116,11 +155,18 @@ String? resolveAuthRedirect({
     case PasswordGateStatus.unknown:
     case PasswordGateStatus.checking:
     case PasswordGateStatus.error:
-      return isCheck ? null : passwordRouteCheck;
+      if (isCheck) return null;
+      if (path != passwordRouteHome && isAllowedInternalRoute(location)) {
+        return '$passwordRouteCheck?next=${Uri.encodeComponent(location)}';
+      }
+      return passwordRouteCheck;
     case PasswordGateStatus.mustChange:
       return isChange ? null : passwordRouteChange;
     case PasswordGateStatus.clear:
-      if (isLogin || isCheck || isChange) return passwordRouteHome;
+      if (isLogin || isChange) return passwordRouteHome;
+      if (isCheck) {
+        return resolveSafeNextRoute(effectiveNext);
+      }
       return null;
   }
 }

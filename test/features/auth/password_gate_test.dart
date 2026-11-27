@@ -113,18 +113,73 @@ void main() {
       expect(gate.status, PasswordGateStatus.unknown);
     });
 
-    test('recheck skips while state is error (explicit retry only)', () async {
+    test('check times out when fetch hangs, sets error, and releases inFlight on same instance', () async {
+      final hangingCompleter = Completer<bool>();
+      var attempt = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          attempt++;
+          if (attempt == 1) {
+            return hangingCompleter.future;
+          }
+          return false; // second attempt succeeds
+        },
+        timeout: const Duration(milliseconds: 50),
+      );
+
+      final firstCheck = gate.check();
+      expect(gate.status, PasswordGateStatus.checking);
+      expect(gate.isFetching, isTrue);
+
+      await firstCheck;
+      expect(gate.status, PasswordGateStatus.error);
+      expect(gate.isFetching, isFalse);
+
+      // Verify that after timeout, a new check call on the EXACT SAME instance executes and succeeds
+      final secondCheck = gate.check();
+      expect(gate.status, PasswordGateStatus.checking);
+      expect(gate.isFetching, isTrue);
+
+      await secondCheck;
+      expect(gate.status, PasswordGateStatus.clear);
+      expect(gate.isFetching, isFalse);
+      expect(attempt, 2);
+    });
+
+    test('recheck automatically recovers from error state when network returns', () async {
       var calls = 0;
-      final gate = PasswordGate(fetch: () async {
-        calls++;
-        throw Exception('offline');
-      });
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          if (calls == 1) throw Exception('offline');
+          return false; // connection restored
+        },
+      );
 
       await gate.check();
       expect(gate.status, PasswordGateStatus.error);
+      expect(calls, 1);
 
       await gate.recheck();
+      expect(calls, 2);
+      expect(gate.status, PasswordGateStatus.clear);
+    });
+
+    test('recheck stays in error if network is still down', () async {
+      var calls = 0;
+      final gate = PasswordGate(
+        fetch: () async {
+          calls++;
+          throw Exception('still offline');
+        },
+      );
+
+      await gate.check();
+      expect(gate.status, PasswordGateStatus.error);
       expect(calls, 1);
+
+      await gate.recheck();
+      expect(calls, 2);
       expect(gate.status, PasswordGateStatus.error);
     });
 
