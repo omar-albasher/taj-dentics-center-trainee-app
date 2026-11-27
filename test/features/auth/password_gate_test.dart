@@ -337,5 +337,132 @@ void main() {
       expect(gate.status, PasswordGateStatus.unknown);
       expect(gate.lastCheckedAt, isNull);
     });
+
+    test('Generation Token (Test A): hanging check completion after reset() does not alter status or lastCheckedAt', () async {
+      final completer = Completer<bool>();
+      final gate = PasswordGate(fetch: () => completer.future);
+
+      final checkFuture = gate.check();
+      expect(gate.status, PasswordGateStatus.checking);
+      expect(gate.generation, 0);
+
+      gate.reset();
+      expect(gate.status, PasswordGateStatus.unknown);
+      expect(gate.generation, 1);
+      expect(gate.lastCheckedAt, isNull);
+
+      // Old check resolves as mustChange = true
+      completer.complete(true);
+      await checkFuture;
+
+      // Status must remain unknown and lastCheckedAt must remain null
+      expect(gate.status, PasswordGateStatus.unknown);
+      expect(gate.lastCheckedAt, isNull);
+    });
+
+    test('Generation Token (Test B): completion of stale check does not wipe activeCheckFuture or isFetching of new check', () async {
+      final completer1 = Completer<bool>();
+      final completer2 = Completer<bool>();
+      var callCount = 0;
+
+      final gate = PasswordGate(
+        fetch: () {
+          callCount++;
+          return callCount == 1 ? completer1.future : completer2.future;
+        },
+      );
+
+      final check1 = gate.check();
+      expect(gate.generation, 0);
+      expect(gate.isFetching, isTrue);
+
+      gate.reset();
+      expect(gate.generation, 1);
+
+      // Start check for new user session
+      final check2 = gate.check();
+      expect(gate.isFetching, isTrue);
+      final activeFutureBeforeOldCompletes = gate.activeCheckFuture;
+      expect(activeFutureBeforeOldCompletes, isNotNull);
+
+      // Stale check 1 completes in background
+      completer1.complete(true);
+      await check1;
+
+      // Stale check must NOT have cleared activeCheckFuture or set isFetching to false
+      expect(gate.isFetching, isTrue);
+      expect(identical(gate.activeCheckFuture, activeFutureBeforeOldCompletes), isTrue);
+
+      // Now check 2 completes as clear
+      completer2.complete(false);
+      await check2;
+
+      expect(gate.isFetching, isFalse);
+      expect(gate.status, PasswordGateStatus.clear);
+      expect(gate.lastCheckedAt, isNotNull);
+    });
+
+    test('Generation Token (Test C): dead error path does not write error or overwrite unknown state', () async {
+      final completer = Completer<bool>();
+      final gate = PasswordGate(fetch: () => completer.future);
+
+      final check = gate.check();
+      expect(gate.status, PasswordGateStatus.checking);
+
+      gate.reset();
+      expect(gate.status, PasswordGateStatus.unknown);
+
+      // Stale check fails with error
+      completer.completeError(Exception('network crash during logout'));
+      await check;
+
+      // Dead error must NOT overwrite unknown with error
+      expect(gate.status, PasswordGateStatus.unknown);
+      expect(gate.lastCheckedAt, isNull);
+    });
+
+    test('Generation Token (Test D): check after reset launches a brand new fetch for the new user session', () async {
+      var fetchCalls = 0;
+      final completer1 = Completer<bool>();
+      final completer2 = Completer<bool>();
+
+      final gate = PasswordGate(
+        fetch: () {
+          fetchCalls++;
+          return fetchCalls == 1 ? completer1.future : completer2.future;
+        },
+      );
+
+      final check1 = gate.check();
+      expect(fetchCalls, 1);
+
+      gate.reset();
+
+      // Second check must call fetch a second time rather than reusing check1
+      final check2 = gate.check();
+      expect(fetchCalls, 2);
+
+      completer1.complete(true);
+      completer2.complete(false);
+
+      await check1;
+      await check2;
+
+      expect(gate.status, PasswordGateStatus.clear);
+    });
+
+    test('Generation Token (Test E): synchronous throwing fetch sets error and leaves isFetching false', () async {
+      final gate = PasswordGate(
+        fetch: () {
+          // Throws synchronously without returning a future
+          throw Exception('synchronous failure');
+        },
+      );
+
+      await gate.check();
+      expect(gate.status, PasswordGateStatus.error);
+      expect(gate.isFetching, isFalse);
+      expect(gate.activeCheckFuture, isNull);
+    });
   });
 }

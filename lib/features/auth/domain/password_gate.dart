@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -17,15 +19,16 @@ class PasswordGate extends ChangeNotifier {
   final Future<bool> Function() _fetch;
   final Duration _timeout;
   PasswordGateStatus _status = PasswordGateStatus.unknown;
-  bool _inFlight = false;
   Future<void>? _activeCheckFuture;
   DateTime? _lastCheckedAt;
+  int _generation = 0;
 
   PasswordGateStatus get status => _status;
-  bool get isFetching => _inFlight;
+  bool get isFetching => _activeCheckFuture != null;
   Duration get timeout => _timeout;
   DateTime? get lastCheckedAt => _lastCheckedAt;
   Future<void>? get activeCheckFuture => _activeCheckFuture;
+  int get generation => _generation;
 
   static Future<bool> _fetchFromServer() async {
     final res = await Supabase.instance.client.rpc('get_my_password_state');
@@ -36,28 +39,36 @@ class PasswordGate extends ChangeNotifier {
   Future<void> check() async {
     final active = _activeCheckFuture;
     if (active != null) return active;
-    final future = _runCheck();
-    _activeCheckFuture = future;
-    return future;
-  }
 
-  Future<void> _runCheck() async {
-    _inFlight = true;
-    _status = PasswordGateStatus.checking;
-    notifyListeners();
-    try {
-      final mustChange = await _fetch().timeout(_timeout);
-      _status = mustChange
-          ? PasswordGateStatus.mustChange
-          : PasswordGateStatus.clear;
-      _lastCheckedAt = DateTime.now();
-    } catch (_) {
-      _status = PasswordGateStatus.error;
-    } finally {
-      _inFlight = false;
-      _activeCheckFuture = null;
+    final currentGen = _generation;
+    final completer = Completer<void>();
+    _activeCheckFuture = completer.future;
+
+    unawaited(() async {
+      _status = PasswordGateStatus.checking;
       notifyListeners();
-    }
+      try {
+        final mustChange = await _fetch().timeout(_timeout);
+        if (currentGen == _generation) {
+          _status = mustChange
+              ? PasswordGateStatus.mustChange
+              : PasswordGateStatus.clear;
+          _lastCheckedAt = DateTime.now();
+        }
+      } catch (_) {
+        if (currentGen == _generation) {
+          _status = PasswordGateStatus.error;
+        }
+      } finally {
+        if (currentGen == _generation) {
+          _activeCheckFuture = null;
+          notifyListeners();
+        }
+        if (!completer.isCompleted) completer.complete();
+      }
+    }());
+
+    return completer.future;
   }
 
   /// إعادة فحص best-effort (عند عودة التطبيق للواجهة أو تجديد التوكن):
@@ -69,29 +80,35 @@ class PasswordGate extends ChangeNotifier {
     if (_status == PasswordGateStatus.unknown) {
       return;
     }
-    final future = _runRecheck();
-    _activeCheckFuture = future;
-    return future;
-  }
 
-  Future<void> _runRecheck() async {
-    _inFlight = true;
-    try {
-      final mustChange = await _fetch().timeout(_timeout);
-      final next = mustChange
-          ? PasswordGateStatus.mustChange
-          : PasswordGateStatus.clear;
-      _lastCheckedAt = DateTime.now();
-      if (next != _status) {
-        _status = next;
-        notifyListeners();
+    final currentGen = _generation;
+    final completer = Completer<void>();
+    _activeCheckFuture = completer.future;
+
+    unawaited(() async {
+      try {
+        final mustChange = await _fetch().timeout(_timeout);
+        if (currentGen == _generation) {
+          final next = mustChange
+              ? PasswordGateStatus.mustChange
+              : PasswordGateStatus.clear;
+          _lastCheckedAt = DateTime.now();
+          if (next != _status) {
+            _status = next;
+            notifyListeners();
+          }
+        }
+      } catch (_) {
+        // يُحتفظ بالحالة السابقة (لا نقفل المستخدم إذا كان clear، ولا نغير error إذا فشل)
+      } finally {
+        if (currentGen == _generation) {
+          _activeCheckFuture = null;
+        }
+        if (!completer.isCompleted) completer.complete();
       }
-    } catch (_) {
-      // يُحتفظ بالحالة السابقة (لا نقفل المستخدم إذا كان clear، ولا نغير error إذا فشل)
-    } finally {
-      _inFlight = false;
-      _activeCheckFuture = null;
-    }
+    }());
+
+    return completer.future;
   }
 
   /// يضمن أن حالة البوابة محدثة ضمن [maxAge] ومقيدة بمهلة قصيرة [timeout].
@@ -139,8 +156,10 @@ class PasswordGate extends ChangeNotifier {
   }
 
   void reset() {
+    _generation++;
+    _activeCheckFuture = null;
     _lastCheckedAt = null;
-    if (_status == PasswordGateStatus.unknown && !_inFlight) return;
+    if (_status == PasswordGateStatus.unknown) return;
     _status = PasswordGateStatus.unknown;
     notifyListeners();
   }
