@@ -7,6 +7,7 @@ import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/constants/app_constants.dart';
 import 'core/services/notification_service.dart';
+import 'features/splash/presentation/splash_overlay.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,11 +25,22 @@ void main() async {
   final prefs = await SharedPreferences.getInstance();
   AppRouter.hasSeenIntro = prefs.getBool('intro_seen') ?? false;
 
-  runApp(const ProviderScope(child: App()));
+  runApp(
+    const ProviderScope(
+      child: App(
+        splashDuration: Duration(milliseconds: 1150),
+      ),
+    ),
+  );
 }
 
 class App extends StatefulWidget {
-  const App({super.key});
+  const App({
+    super.key,
+    this.splashDuration = Duration.zero,
+  });
+
+  final Duration splashDuration;
 
   @override
   State<App> createState() => _AppState();
@@ -70,6 +82,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
+      builder: (context, child) => SplashOverlay(
+        duration: widget.splashDuration,
+        child: child ?? const SizedBox.shrink(),
+      ),
       routerConfig: AppRouter.router,
     );
   }
