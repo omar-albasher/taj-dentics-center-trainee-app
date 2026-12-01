@@ -1,24 +1,42 @@
 import '../../../core/services/notification_service.dart';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_strings.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/services/trainee_session.dart';
 import '../../../core/utils/responsive.dart';
 import '../data/home_repository.dart';
 import '../../attendance/data/attendance_queue_service.dart';
 import 'widgets/next_session_card.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final Future<TraineeProfile?> Function()? profileLoader;
+  final Future<Map<String, dynamic>> Function()? statsLoader;
+  final Future<Map<String, dynamic>?> Function()? nextSessionLoader;
+  final TraineeProfile? initialProfile;
+  final bool enableBackgroundServices;
+
+  const HomeScreen({
+    super.key,
+    this.profileLoader,
+    this.statsLoader,
+    this.nextSessionLoader,
+    this.initialProfile,
+    this.enableBackgroundServices = true,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final _homeRepo = HomeRepository();
+  HomeRepository? _homeRepoInstance;
+  HomeRepository get _homeRepo => _homeRepoInstance ??= HomeRepository();
+  late Future<TraineeProfile?> _profileFuture;
   late Future<Map<String, dynamic>> _statsFuture;
   late Future<Map<String, dynamic>?> _nextSessionFuture;
 
@@ -26,26 +44,33 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadData();
-    AttendanceQueueService.instance.startPeriodicSync();
-    NotificationService.instance.registerDeviceToken();
+    if (widget.enableBackgroundServices) {
+      AttendanceQueueService.instance.startPeriodicSync();
+      NotificationService.instance.registerDeviceToken();
+    }
   }
 
   @override
   void dispose() {
-    AttendanceQueueService.instance.stopPeriodicSync();
+    if (widget.enableBackgroundServices) {
+      AttendanceQueueService.instance.stopPeriodicSync();
+    }
     super.dispose();
   }
 
   void _loadData() {
-    _statsFuture = _homeRepo.getHomeStats();
-    _nextSessionFuture = _homeRepo.getNextSession();
+    _profileFuture =
+        (widget.profileLoader ?? () => TraineeSession.instance.getProfile())();
+    _statsFuture = (widget.statsLoader ?? () => _homeRepo.getHomeStats())();
+    _nextSessionFuture =
+        (widget.nextSessionLoader ?? () => _homeRepo.getNextSession())();
   }
 
   Future<void> _refresh() async {
     setState(() {
       _loadData();
     });
-    await Future.wait([_statsFuture, _nextSessionFuture]);
+    await Future.wait([_profileFuture, _statsFuture, _nextSessionFuture]);
   }
 
   Future<void> _confirmLogout() async {
@@ -53,17 +78,24 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.cardBg,
-        title: const Text('تسجيل الخروج',
-            style: TextStyle(color: AppColors.gold, fontFamily: 'Cairo')),
-        content: const Text('هل أنت متأكد من رغبتك في تسجيل الخروج؟',
-            style:
-                TextStyle(color: AppColors.textPrimary, fontFamily: 'Cairo')),
+        title: const Text(
+          'تسجيل الخروج',
+          style: TextStyle(color: AppColors.gold, fontFamily: 'Cairo'),
+        ),
+        content: const Text(
+          'هل أنت متأكد من رغبتك في تسجيل الخروج؟',
+          style: TextStyle(color: AppColors.textPrimary, fontFamily: 'Cairo'),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('إلغاء',
-                style: TextStyle(
-                    color: AppColors.textSecondary, fontFamily: 'Cairo')),
+            child: const Text(
+              'إلغاء',
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontFamily: 'Cairo',
+              ),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -85,266 +117,436 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-                content: Text('حدث خطأ أثناء تسجيل الخروج'),
-                backgroundColor: AppColors.error),
+              content: Text('حدث خطأ أثناء تسجيل الخروج'),
+              backgroundColor: AppColors.error,
+            ),
           );
         }
       }
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final user = Supabase.instance.client.auth.currentUser;
+  Widget _buildHeader(BuildContext context) {
+    User? user;
+    try {
+      user = Supabase.instance.client.auth.currentUser;
+    } catch (_) {
+      // Ignored in isolated widget tests where Supabase is not initialized
+    }
+    // Initial synchronous fallback from injected profile, cached session, or auth metadata
+    final initialName =
+        widget.initialProfile?.fullName ??
+        TraineeSession.instance.cachedFullName ??
+        (user?.userMetadata?['full_name'] as String?)?.trim();
+    final initialCode =
+        widget.initialProfile?.traineeCode ??
+        TraineeSession.instance.cachedTraineeCode;
 
-    return Scaffold(
-      body: RefreshIndicator(
-        color: AppColors.gold,
-        onRefresh: _refresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            // Header
-            SliverAppBar(
-              expandedHeight: Responsive.spacing(context, 200),
-              pinned: true,
-              automaticallyImplyLeading: false,
-              flexibleSpace: FlexibleSpaceBar(
-                background: Container(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [Color(0xFF1A4A38), Color(0xFF2A2A2A)],
-                    ),
-                  ),
-                  child: SafeArea(
-                    child: Padding(
-                      padding: Responsive.pagePadding(context),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Image.asset(
-                            'assets/images/Untitled-1.png',
-                            height: Responsive.spacing(context, 55),
-                          ),
-                          SizedBox(height: Responsive.spacing(context, 10)),
-                          Text(
-                            'مرحباً 👋',
-                            style: TextStyle(
-                              fontSize: Responsive.fontSize(context, 22),
-                              fontWeight: FontWeight.w900,
-                              color: AppColors.textPrimary,
-                              fontFamily: 'Cairo',
-                            ),
-                          ),
-                          Text(
-                            user?.email ?? '',
-                            style: TextStyle(
-                              fontSize: Responsive.fontSize(context, 13),
-                              color: AppColors.textSecondary,
-                              fontFamily: 'Cairo',
-                            ),
-                          ),
-                          SizedBox(height: Responsive.spacing(context, 12)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: IconButton(
-                    icon: Icon(
-                      Icons.logout,
-                      color: AppColors.gold,
-                      size: Responsive.iconSize(context, 24),
-                    ),
-                    onPressed: _confirmLogout,
-                  ),
-                ),
+    return FutureBuilder<TraineeProfile?>(
+      future: _profileFuture,
+      initialData:
+          widget.initialProfile ??
+          TraineeSession.instance.cachedProfile ??
+          (initialName != null
+              ? TraineeProfile(
+                  id: '',
+                  fullName: initialName,
+                  traineeCode: initialCode,
+                )
+              : null),
+      builder: (context, snapshot) {
+        final profile = snapshot.data;
+        final fullName = profile?.fullName ?? initialName;
+        final traineeCode = profile?.traineeCode ?? initialCode;
+        final hasName = fullName != null && fullName.isNotEmpty;
+
+        return Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xFF163E30), // Emerald
+                Color(0xFF102B21),
+                Color(0xFF0A0A0A), // Smooth transition to dark body
               ],
             ),
-
-            // Content
-            SliverPadding(
-              padding: Responsive.pagePadding(context).copyWith(
-                top: Responsive.spacing(context, 20),
-                bottom: Responsive.spacing(context, 20),
+          ),
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                Responsive.spacing(context, 16),
+                Responsive.spacing(context, 14),
+                Responsive.spacing(context, 16),
+                Responsive.spacing(context, 16),
               ),
-              sliver: SliverList(
-                delegate: SliverChildListDelegate([
-                  // Stats Row
-                  FutureBuilder<Map<String, dynamic>>(
-                    future: _statsFuture,
-                    builder: (context, snapshot) {
-                      final stats = snapshot.data;
-                      final loading =
-                          snapshot.connectionState == ConnectionState.waiting;
-                      final hasError = snapshot.hasError;
-                      final isUnlinked = stats?['is_unlinked'] == true;
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 1. CENTERED LARGE PROMINENT LOGO
+                  Center(
+                    child: Image.asset(
+                      'assets/images/Untitled-1.png',
+                      height: Responsive.spacing(context, 135),
+                      fit: BoxFit.contain,
+                    ),
+                  ),
 
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (isUnlinked) ...[
-                            Container(
-                              padding: const EdgeInsets.all(14),
-                              margin: const EdgeInsets.only(bottom: 16),
-                              decoration: BoxDecoration(
-                                color:
-                                    AppColors.warning.withValues(alpha: 0.15),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.warning),
-                              ),
-                              child: const Row(
-                                children: [
-                                  Icon(Icons.info_outline,
-                                      color: AppColors.warning, size: 24),
-                                  SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      'حسابك قيد التفعيل. يُرجى مراجعة إدارة المركز لربط ملفك التدريبي.',
-                                      style: TextStyle(
-                                        color: AppColors.textPrimary,
-                                        fontFamily: 'Cairo',
-                                        fontSize: 13,
-                                        height: 1.4,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          Row(
+                  SizedBox(height: Responsive.spacing(context, 6)),
+
+                  // 2. STUDENT IDENTITY CONTAINER (Clean & Spacious)
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: Responsive.spacing(context, 14),
+                      vertical: Responsive.spacing(context, 12),
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AppColors.gold.withValues(alpha: 0.3),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        // Greeting and Name
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Expanded(
-                                child: _StatCard(
-                                  title: 'الحضور',
-                                  value: loading
-                                      ? '...'
-                                      : hasError
-                                          ? '-'
-                                          : '${stats?['avg_attendance'] ?? 0}%',
-                                  icon: Icons.check_circle_outline,
-                                  color: AppColors.success,
+                              const Text(
+                                'مرحباً بك مجدداً 👋',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.silver,
+                                  fontFamily: 'Cairo',
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
-                              SizedBox(width: Responsive.spacing(context, 12)),
-                              Expanded(
-                                child: _StatCard(
-                                  title: 'المدفوعات',
-                                  value: loading
-                                      ? '...'
-                                      : hasError
-                                          ? '-'
-                                          : '${stats?['payment_status'] ?? '-'}',
-                                  icon: Icons.payment_outlined,
-                                  color: AppColors.warning,
-                                ),
-                              ),
-                              SizedBox(width: Responsive.spacing(context, 12)),
-                              Expanded(
-                                child: _StatCard(
-                                  title: 'الكورسات',
-                                  value: loading
-                                      ? '...'
-                                      : hasError
-                                          ? '-'
-                                          : '${stats?['courses_count'] ?? 0}',
-                                  icon: Icons.school_outlined,
-                                  color: AppColors.gold,
+                              const SizedBox(height: 2),
+                              Text(
+                                hasName ? fullName : 'متدرب مركز تاج',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: Responsive.fontSize(context, 17),
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.textPrimary,
+                                  fontFamily: 'Cairo',
                                 ),
                               ),
                             ],
                           ),
+                        ),
+
+                        if (traineeCode != null && traineeCode.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.gold.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: AppColors.gold.withValues(alpha: 0.5),
+                                width: 1,
+                              ),
+                            ),
+                            child: Text(
+                              '#$traineeCode',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.gold,
+                                fontFamily: 'Cairo',
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
                         ],
-                      );
-                    },
-                  ),
-
-                  SizedBox(height: Responsive.spacing(context, 16)),
-
-                  // Next Session Card (Phase A4)
-                  FutureBuilder<Map<String, dynamic>?>(
-                    future: _nextSessionFuture,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const NextSessionCard(
-                            session: null, isLoading: true);
-                      }
-                      if (snapshot.hasError ||
-                          !snapshot.hasData ||
-                          snapshot.data == null) {
-                        return const SizedBox.shrink();
-                      }
-                      return NextSessionCard(session: snapshot.data);
-                    },
-                  ),
-
-                  SizedBox(height: Responsive.spacing(context, 8)),
-
-                  // Section title
-                  Text(
-                    'الخدمات',
-                    style: TextStyle(
-                      fontSize: Responsive.fontSize(context, 18),
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.gold,
-                      fontFamily: 'Cairo',
+                      ],
                     ),
                   ),
-                  SizedBox(height: Responsive.spacing(context, 12)),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 
-                  // Menu Items
-                  _MenuItem(
-                    data: _MenuItemData(
-                      icon: Icons.qr_code_scanner,
-                      title: AppStrings.scanQr,
-                      subtitle: 'سجّل حضورك بمسح الرمز',
-                      color: AppColors.gold,
-                      onTap: () => context.push(AppRouter.qrScanner),
-                    ),
-                  ),
-                  SizedBox(height: Responsive.spacing(context, 12)),
-                  _MenuItem(
-                    data: _MenuItemData(
-                      icon: Icons.school_outlined,
-                      title: AppStrings.myCourses,
-                      subtitle: 'تابع تقدمك الأكاديمي',
-                      color: AppColors.darkGreen,
-                      onTap: () => context.push(AppRouter.courses),
-                    ),
-                  ),
-                  SizedBox(height: Responsive.spacing(context, 12)),
-                  _MenuItem(
-                    data: _MenuItemData(
-                      icon: Icons.payment_outlined,
-                      title: AppStrings.payments,
-                      subtitle: 'حالة مدفوعاتك',
-                      color: const Color(0xFF8A8A8A),
-                      onTap: () => context.push(AppRouter.payments),
-                    ),
-                  ),
-                  SizedBox(height: Responsive.spacing(context, 12)),
-                  _MenuItem(
-                    data: _MenuItemData(
-                      icon: Icons.assignment_outlined,
-                      title: AppStrings.surveys,
-                      subtitle: 'استبيانات الجلسات',
-                      color: AppColors.gold,
-                      onTap: () => context.push(AppRouter.surveys),
-                    ),
-                  ),
-                ]),
+  Widget _buildStatsRow(BuildContext context) {
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _statsFuture,
+      builder: (context, snapshot) {
+        final stats = snapshot.data;
+        final loading = snapshot.connectionState == ConnectionState.waiting;
+        final hasError = snapshot.hasError;
+
+        return Row(
+          children: [
+            Expanded(
+              child: _StatCard(
+                title: 'الحضور',
+                value: loading
+                    ? '...'
+                    : hasError
+                    ? '-'
+                    : '${stats?['avg_attendance'] ?? 0}%',
+                icon: Icons.check_circle_outline,
+                color: AppColors.success,
+              ),
+            ),
+            SizedBox(width: Responsive.spacing(context, 10)),
+            Expanded(
+              child: _StatCard(
+                title: 'المدفوعات',
+                value: loading
+                    ? '...'
+                    : hasError
+                    ? '-'
+                    : '${stats?['payment_status'] ?? '-'}',
+                icon: Icons.payment_outlined,
+                color: AppColors.warning,
+              ),
+            ),
+            SizedBox(width: Responsive.spacing(context, 10)),
+            Expanded(
+              child: _StatCard(
+                title: 'الكورسات',
+                value: loading
+                    ? '...'
+                    : hasError
+                    ? '-'
+                    : '${stats?['courses_count'] ?? 0}',
+                icon: Icons.school_outlined,
+                color: AppColors.gold,
               ),
             ),
           ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _buildServicesListChildren(BuildContext context) {
+    return [
+      // Unlinked account warning if applicable
+      FutureBuilder<Map<String, dynamic>>(
+        future: _statsFuture,
+        builder: (context, snapshot) {
+          final isUnlinked = snapshot.data?['is_unlinked'] == true;
+          if (!isUnlinked) return const SizedBox.shrink();
+          return Container(
+            padding: const EdgeInsets.all(14),
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: AppColors.warning.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.warning),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.info_outline, color: AppColors.warning, size: 24),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'حسابك قيد التفعيل. يُرجى مراجعة إدارة المركز لربط ملفك التدريبي.',
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+
+      // Next Session Card (Phase A4)
+      FutureBuilder<Map<String, dynamic>?>(
+        future: _nextSessionFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const NextSessionCard(session: null, isLoading: true);
+          }
+          if (snapshot.hasError || !snapshot.hasData || snapshot.data == null) {
+            return const SizedBox.shrink();
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: NextSessionCard(session: snapshot.data),
+          );
+        },
+      ),
+
+      // Menu Items
+      _MenuItem(
+        data: _MenuItemData(
+          icon: Icons.qr_code_scanner,
+          title: AppStrings.scanQr,
+          subtitle: 'سجّل حضورك بمسح الرمز',
+          color: AppColors.gold,
+          onTap: () => context.push(AppRouter.qrScanner),
         ),
+      ),
+      SizedBox(height: Responsive.spacing(context, 12)),
+      _MenuItem(
+        data: _MenuItemData(
+          icon: Icons.school_outlined,
+          title: AppStrings.myCourses,
+          subtitle: 'تابع تقدمك الأكاديمي',
+          color: AppColors.darkGreen,
+          onTap: () => context.push(AppRouter.courses),
+        ),
+      ),
+      SizedBox(height: Responsive.spacing(context, 12)),
+      _MenuItem(
+        data: _MenuItemData(
+          icon: Icons.payment_outlined,
+          title: AppStrings.payments,
+          subtitle: 'حالة مدفوعاتك',
+          color: const Color(0xFF8A8A8A),
+          onTap: () => context.push(AppRouter.payments),
+        ),
+      ),
+      SizedBox(height: Responsive.spacing(context, 12)),
+      _MenuItem(
+        data: _MenuItemData(
+          icon: Icons.assignment_outlined,
+          title: AppStrings.surveys,
+          subtitle: 'استبيانات الجلسات',
+          color: AppColors.gold,
+          onTap: () => context.push(AppRouter.surveys),
+        ),
+      ),
+      SizedBox(height: Responsive.spacing(context, 12)),
+      _MenuItem(
+        data: _MenuItemData(
+          icon: Icons.logout,
+          title: 'تسجيل الخروج من الحساب',
+          subtitle: 'إنهاء الجلسة والعودة لشاشة الدخول',
+          color: AppColors.error,
+          onTap: _confirmLogout,
+        ),
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final availableHeight =
+        media.size.height - media.padding.top - media.padding.bottom;
+    final textScale = media.textScaler.scale(1.0);
+    final logoH = Responsive.spacing(context, 135);
+    final estimatedPinnedHeight =
+        logoH + 250 + (textScale - 1.0).clamp(0.0, 3.0) * 140;
+    // Fall back to full-page scrolling on landscape / short screens or large
+    // accessibility font scales where a fixed top block would crowd or overflow.
+    final isCompactHeight = availableHeight < estimatedPinnedHeight + 180;
+
+    if (isCompactHeight) {
+      // Defensive fallback for landscape / short viewports: everything scrolls to prevent RenderFlex overflow
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: RefreshIndicator(
+          color: AppColors.gold,
+          onRefresh: _refresh,
+          child: ListView(
+            padding: EdgeInsets.zero,
+            children: [
+              _buildHeader(context),
+              Padding(
+                padding: Responsive.pagePadding(context).copyWith(
+                  top: Responsive.spacing(context, 10),
+                  bottom: Responsive.spacing(context, 24),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildStatsRow(context),
+                    SizedBox(height: Responsive.spacing(context, 12)),
+                    Text(
+                      'الخدمات',
+                      style: TextStyle(
+                        fontSize: Responsive.fontSize(context, 18),
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.gold,
+                        fontFamily: 'Cairo',
+                      ),
+                    ),
+                    SizedBox(height: Responsive.spacing(context, 10)),
+                    ..._buildServicesListChildren(context),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Standard portrait layout: fixed header & stats, scrollable services list
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      body: Column(
+        children: [
+          // 1. FIXED TOP SECTION (Centered Logo & Student Card)
+          _buildHeader(context),
+
+          // 2. FIXED STATS & SECTION TITLE (Stats Row + "الخدمات")
+          Padding(
+            padding: Responsive.pagePadding(context).copyWith(
+              top: Responsive.spacing(context, 10),
+              bottom: Responsive.spacing(context, 6),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildStatsRow(context),
+                SizedBox(height: Responsive.spacing(context, 12)),
+                Text(
+                  'الخدمات',
+                  style: TextStyle(
+                    fontSize: Responsive.fontSize(context, 18),
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.gold,
+                    fontFamily: 'Cairo',
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 3. SCROLLABLE SERVICES LIST (Only below "الخدمات" scrolls)
+          Expanded(
+            child: RefreshIndicator(
+              color: AppColors.gold,
+              onRefresh: _refresh,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: Responsive.pagePadding(context).copyWith(
+                  top: Responsive.spacing(context, 4),
+                  bottom: Responsive.spacing(context, 24),
+                ),
+                children: _buildServicesListChildren(context),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -366,18 +568,35 @@ class _StatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.all(Responsive.spacing(context, 14)),
+      padding: EdgeInsets.symmetric(
+        horizontal: Responsive.spacing(context, 8),
+        vertical: Responsive.spacing(context, 12),
+      ),
       decoration: BoxDecoration(
         color: AppColors.cardBg,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.divider),
+        border: Border.all(
+          color: AppColors.divider.withValues(alpha: 0.8),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.35),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: color, size: Responsive.iconSize(context, 24)),
+          Icon(icon, color: color, size: Responsive.iconSize(context, 22)),
           SizedBox(height: Responsive.spacing(context, 6)),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: Responsive.fontSize(context, 13),
               fontWeight: FontWeight.w700,
@@ -387,6 +606,9 @@ class _StatCard extends StatelessWidget {
           ),
           Text(
             title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: Responsive.fontSize(context, 11),
               color: AppColors.textSecondary,

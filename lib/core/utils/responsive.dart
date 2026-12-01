@@ -52,9 +52,9 @@ class Responsive {
   // Logo height
   static double logoHeight(BuildContext context) {
     final w = MediaQuery.sizeOf(context).width;
-    if (w >= tabletMax) return 300;
-    if (w >= mobileMax) return 220;
-    return 160;
+    if (w >= tabletMax) return 380;
+    if (w >= mobileMax) return 300;
+    return 240;
   }
 
   // Button height

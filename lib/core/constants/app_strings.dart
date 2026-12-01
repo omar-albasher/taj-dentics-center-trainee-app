@@ -9,7 +9,7 @@ class AppStrings {
   static const logout = 'تسجيل الخروج';
   static const myCourses = 'كورساتي';
   static const payments = 'المدفوعات';
-  static const scanQr = 'لتسجيل حضورك QR Code مسح الـ ';
+  static const scanQr = 'مسح الـ QR Code لتسجيل حضورك';
   static const surveys = 'الاستبيانات';
   static const fillFields = 'يرجى تعبئة جميع الحقول';
 }
