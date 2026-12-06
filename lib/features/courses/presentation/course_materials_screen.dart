@@ -7,15 +7,20 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/responsive.dart';
 import '../data/course_materials_repository.dart';
 import '../domain/course_material_model.dart';
+import 'material_viewer_screen.dart';
 
 class CourseMaterialsScreen extends ConsumerStatefulWidget {
   final String courseId;
   final String courseName;
+  final void Function(CourseMaterial material)? onPreviewMaterial;
+  final Future<bool> Function(Uri uri)? launchExternal;
 
   const CourseMaterialsScreen({
     super.key,
     required this.courseId,
     required this.courseName,
+    this.onPreviewMaterial,
+    this.launchExternal,
   });
 
   @override
@@ -28,6 +33,19 @@ class _CourseMaterialsScreenState
   String? _openingId;
 
   Future<void> _openMaterial(CourseMaterial material) async {
+    if (material.supportsInlinePreview) {
+      if (widget.onPreviewMaterial != null) {
+        widget.onPreviewMaterial!(material);
+      } else {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => MaterialViewerScreen(material: material),
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() => _openingId = material.id);
 
     try {
@@ -43,10 +61,12 @@ class _CourseMaterialsScreenState
         throw Exception('الرابط أو الملف غير متوفر');
       }
 
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
+      final launched = widget.launchExternal != null
+          ? await widget.launchExternal!(uri)
+          : await launchUrl(
+              uri,
+              mode: LaunchMode.externalApplication,
+            );
 
       if (!launched && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -216,16 +236,21 @@ class _CourseMaterialsScreenState
                 final dateStr =
                     DateFormat('dd MMM yyyy', 'ar').format(material.createdAt);
 
-                return Container(
-                  padding: EdgeInsets.all(Responsive.spacing(context, 16)),
-                  decoration: BoxDecoration(
-                    color: AppColors.cardBg,
+                return Material(
+                  color: AppColors.cardBg,
+                  borderRadius: BorderRadius.circular(16),
+                  child: InkWell(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: AppColors.gold.withValues(alpha: 0.2),
-                    ),
-                  ),
-                  child: Row(
+                    onTap: isOpening ? null : () => _openMaterial(material),
+                    child: Container(
+                      padding: EdgeInsets.all(Responsive.spacing(context, 16)),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppColors.gold.withValues(alpha: 0.2),
+                        ),
+                      ),
+                      child: Row(
                     children: [
                       // File/Link Type Icon
                       Container(
@@ -323,16 +348,22 @@ class _CourseMaterialsScreenState
                                 ),
                               )
                             : Icon(
-                                material.isLink
-                                    ? Icons.open_in_new
-                                    : Icons.download_outlined,
+                                material.supportsInlinePreview
+                                    ? Icons.visibility_outlined
+                                    : (material.isLink
+                                        ? Icons.open_in_new
+                                        : Icons.download_outlined),
                                 color: AppColors.gold,
                                 size: Responsive.iconSize(context, 20),
                               ),
-                        tooltip: material.isLink ? 'فتح الرابط' : 'تحميل ومعاينة',
+                        tooltip: material.supportsInlinePreview
+                            ? 'معاينة'
+                            : (material.isLink ? 'فتح الرابط' : 'فتح خارجي'),
                         onPressed: isOpening ? null : () => _openMaterial(material),
                       ),
                     ],
+                  ),
+                ),
                   ),
                 );
               },

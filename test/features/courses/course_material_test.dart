@@ -70,5 +70,102 @@ void main() {
 
       expect(mat.icon, Icons.cloud_outlined);
     });
+
+    test('classifies image files for inline preview including query strings and mime types', () {
+      final jpgMat = CourseMaterial(
+        id: 'mat-201',
+        courseId: 'crs-1',
+        title: 'Diagram',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/diagram.JPG?v=2',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+      final gifMimeMat = CourseMaterial(
+        id: 'mat-202',
+        courseId: 'crs-1',
+        title: 'Animation',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/asset-without-ext',
+        mimeType: 'IMAGE/GIF',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+      final webpMat = CourseMaterial(
+        id: 'mat-203',
+        courseId: 'crs-1',
+        title: 'Photo',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/photo.webp',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+
+      expect(jpgMat.previewKind, MaterialPreviewKind.image);
+      expect(jpgMat.supportsInlinePreview, isTrue);
+      expect(jpgMat.icon, Icons.image_outlined);
+
+      expect(gifMimeMat.previewKind, MaterialPreviewKind.image);
+      expect(gifMimeMat.supportsInlinePreview, isTrue);
+
+      expect(webpMat.previewKind, MaterialPreviewKind.image);
+      expect(webpMat.supportsInlinePreview, isTrue);
+    });
+
+    test('classifies PDF files for inline preview including query strings and mime types', () {
+      final pdfMat = CourseMaterial(
+        id: 'mat-204',
+        courseId: 'crs-1',
+        title: 'Syllabus',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/syllabus.PDF?download=1',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+      final pdfMimeMat = CourseMaterial(
+        id: 'mat-205',
+        courseId: 'crs-1',
+        title: 'Handout',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/raw-handout',
+        mimeType: 'application/pdf',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+
+      expect(pdfMat.previewKind, MaterialPreviewKind.pdf);
+      expect(pdfMat.supportsInlinePreview, isTrue);
+      expect(pdfMat.icon, Icons.picture_as_pdf_outlined);
+
+      expect(pdfMimeMat.previewKind, MaterialPreviewKind.pdf);
+      expect(pdfMimeMat.supportsInlinePreview, isTrue);
+    });
+
+    test('classifies other file types and all links as external fallback', () {
+      final pptxMat = CourseMaterial(
+        id: 'mat-206',
+        courseId: 'crs-1',
+        title: 'Slides',
+        materialType: CourseMaterialType.file,
+        filePath: 'crs-1/slides.pptx',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+      final linkMat = CourseMaterial(
+        id: 'mat-207',
+        courseId: 'crs-1',
+        title: 'External PDF Link',
+        materialType: CourseMaterialType.link,
+        externalUrl: 'https://example.com/guide.pdf',
+        isPublished: true,
+        createdAt: DateTime.now(),
+      );
+
+      expect(pptxMat.previewKind, MaterialPreviewKind.external);
+      expect(pptxMat.supportsInlinePreview, isFalse);
+
+      expect(linkMat.previewKind, MaterialPreviewKind.external);
+      expect(linkMat.supportsInlinePreview, isFalse);
+    });
   });
 }

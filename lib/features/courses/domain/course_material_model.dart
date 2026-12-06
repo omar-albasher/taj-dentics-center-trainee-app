@@ -1,5 +1,11 @@
 import 'package:flutter/material.dart';
 
+enum MaterialPreviewKind {
+  image,
+  pdf,
+  external,
+}
+
 enum CourseMaterialType {
   file,
   link;
@@ -46,8 +52,46 @@ class CourseMaterial {
     this.createdBy,
   });
 
+  static const Set<String> _imageExtensions = {
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.gif',
+  };
+
   bool get isFile => materialType == CourseMaterialType.file;
   bool get isLink => materialType == CourseMaterialType.link;
+
+  String get _normalizedMime => (mimeType ?? '').toLowerCase().trim();
+
+  String get _cleanFilePath {
+    final raw = filePath?.trim() ?? '';
+    if (raw.isEmpty) return '';
+    return (Uri.tryParse(raw)?.path ?? raw).toLowerCase();
+  }
+
+  bool get _isPdfFile =>
+      _normalizedMime == 'application/pdf' ||
+      _normalizedMime.endsWith('/pdf') ||
+      _cleanFilePath.endsWith('.pdf');
+
+  bool get _isImageFile =>
+      _normalizedMime.startsWith('image/') ||
+      _imageExtensions.any(_cleanFilePath.endsWith);
+
+  /// Determines whether this material opens in the inline viewer or externally.
+  MaterialPreviewKind get previewKind {
+    if (isLink || _cleanFilePath.isEmpty) {
+      return MaterialPreviewKind.external;
+    }
+    if (_isPdfFile) return MaterialPreviewKind.pdf;
+    if (_isImageFile) return MaterialPreviewKind.image;
+    return MaterialPreviewKind.external;
+  }
+
+  bool get supportsInlinePreview =>
+      previewKind != MaterialPreviewKind.external;
 
   String get fileSizeDisplay {
     if (fileSizeBytes == null || fileSizeBytes == 0) return '';
@@ -72,18 +116,14 @@ class CourseMaterial {
       return Icons.link;
     }
 
-    final mime = mimeType?.toLowerCase() ?? '';
-    final path = filePath?.toLowerCase() ?? '';
-    if (mime.contains('pdf') || path.endsWith('.pdf')) {
+    if (_isPdfFile) {
       return Icons.picture_as_pdf_outlined;
     }
-    if (mime.startsWith('image/') ||
-        path.endsWith('.png') ||
-        path.endsWith('.jpg') ||
-        path.endsWith('.jpeg') ||
-        path.endsWith('.webp')) {
+    if (_isImageFile) {
       return Icons.image_outlined;
     }
+    final mime = _normalizedMime;
+    final path = _cleanFilePath;
     if (mime.contains('presentation') ||
         mime.contains('powerpoint') ||
         path.endsWith('.ppt') ||
@@ -95,14 +135,14 @@ class CourseMaterial {
 
   Color get iconColor {
     if (isLink) return const Color(0xFFE53935); // YouTube red / link accent
-    final mime = mimeType?.toLowerCase() ?? '';
-    final path = filePath?.toLowerCase() ?? '';
-    if (mime.contains('pdf') || path.endsWith('.pdf')) {
+    if (_isPdfFile) {
       return const Color(0xFFE53935); // PDF red
     }
-    if (mime.startsWith('image/')) {
+    if (_isImageFile) {
       return const Color(0xFF43A047); // Green
     }
+    final mime = _normalizedMime;
+    final path = _cleanFilePath;
     if (mime.contains('powerpoint') || path.endsWith('.pptx')) {
       return const Color(0xFFFB8C00); // Orange
     }
