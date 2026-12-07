@@ -42,6 +42,16 @@ GoRouter _buildTestRouter({
         },
       ),
       GoRoute(
+        path: '/survey-form',
+        builder: (_, state) {
+          final loc = state.uri.toString();
+          pushedRoutes.add(loc);
+          return Scaffold(
+            body: Text('SURVEY_FORM:${state.uri.queryParameters['dispatch_id'] ?? ''}'),
+          );
+        },
+      ),
+      GoRoute(
         path: '/password-check',
         builder: (_, state) {
           pushedRoutes.add(state.uri.toString());
@@ -218,6 +228,62 @@ void main() {
 
       expect(gate.status, PasswordGateStatus.clear);
       expect(find.text('SURVEYS'), findsOneWidget);
+    });
+
+    test('resolveNotificationTarget maps valid survey dispatch_id to /survey-form', () {
+      expect(
+        resolveNotificationTarget(
+          route: '/surveys',
+          dispatchId: '123e4567-e89b-12d3-a456-426614174000',
+          type: 'survey_reminder',
+        ),
+        '/survey-form?dispatch_id=123e4567-e89b-12d3-a456-426614174000',
+      );
+
+      expect(
+        resolveNotificationTarget(
+          route: '/surveys',
+          dispatchId: '../bad/id',
+          type: 'survey_reminder',
+        ),
+        '/surveys',
+      );
+
+      expect(
+        resolveNotificationTarget(
+          route: '/evil-route',
+          dispatchId: '123',
+          type: 'survey_reminder',
+        ),
+        isNull,
+      );
+    });
+
+    testWidgets(
+        'survey notification with dispatch_id deep-links straight to /survey-form when clear',
+        (tester) async {
+      final pushedRoutes = <String>[];
+      final gate = PasswordGate(fetch: () async => false);
+      final router = _buildTestRouter(gate: gate, pushedRoutes: pushedRoutes);
+
+      await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+      await tester.pumpAndSettle();
+
+      await handleNotificationNavigation(
+        route: '/surveys',
+        dispatchId: 'disp-abc-123',
+        type: 'survey_reminder',
+        gate: gate,
+        router: router,
+        timeout: const Duration(seconds: 1),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('SURVEY_FORM:disp-abc-123'), findsOneWidget);
+      expect(router.canPop(), isTrue);
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('HOME'), findsOneWidget);
     });
   });
 }

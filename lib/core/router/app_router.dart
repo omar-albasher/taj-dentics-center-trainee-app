@@ -133,6 +133,10 @@ class AppRouter {
           if (survey is SurveyDispatch) {
             return SurveyFormScreen(survey: survey);
           }
+          final dispatchId = state.uri.queryParameters['dispatch_id'];
+          if (dispatchId != null && dispatchId.isNotEmpty) {
+            return SurveyFormScreen(dispatchId: dispatchId);
+          }
           return Scaffold(
             appBar: AppBar(title: const Text('الاستبيان')),
             body: Center(

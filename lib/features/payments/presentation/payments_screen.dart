@@ -87,7 +87,13 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
         ),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios, color: AppColors.gold),
-          onPressed: () => context.pop(),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go(AppRouter.home);
+            }
+          },
         ),
       ),
       body: FutureBuilder<_PaymentsPageData>(

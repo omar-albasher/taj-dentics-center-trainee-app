@@ -57,7 +57,12 @@ class _PasswordCheckScreenState extends State<PasswordCheckScreen> {
         final nextParam = widget.next ??
             (mounted ? GoRouterState.of(context).uri.queryParameters['next'] : null);
         final target = resolveSafeNextRoute(nextParam);
-        context.go(target);
+        if (target == AppRouter.home) {
+          context.go(AppRouter.home);
+        } else {
+          context.go(AppRouter.home);
+          context.push(target);
+        }
       case PasswordGateStatus.mustChange:
         _navigated = true;
         context.go(AppRouter.changePassword);

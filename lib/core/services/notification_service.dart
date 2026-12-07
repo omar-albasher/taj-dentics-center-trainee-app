@@ -2,12 +2,13 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../features/auth/domain/password_gate.dart';
 import '../router/app_router.dart';
+import 'survey_badge_events.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -54,7 +55,8 @@ class NotificationService {
     }
 
     // 2. Initialize Flutter Local Notifications for foreground banner
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const androidInit =
+        AndroidInitializationSettings('@drawable/ic_notification');
     const initSettings = InitializationSettings(android: androidInit);
 
     await _localNotifications.initialize(
@@ -62,7 +64,7 @@ class NotificationService {
       onDidReceiveNotificationResponse: (response) {
         final payload = response.payload;
         if (payload != null && payload.isNotEmpty) {
-          _handleNavigation(payload);
+          _handleNavigation(route: payload);
         }
       },
     );
@@ -93,11 +95,28 @@ class NotificationService {
 
     // 5. Foreground notifications handler
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      final type = message.data['type']?.toString();
+      final route = message.data['route']?.toString();
+      final dispatchId = message.data['dispatch_id']?.toString();
+
+      if (type == 'survey_reminder' ||
+          route == AppRouter.surveys ||
+          route == AppRouter.surveyForm ||
+          (dispatchId != null && dispatchId.isNotEmpty)) {
+        SurveyBadgeEvents.instance.notifyChanged();
+      }
+
       final notification = message.notification;
       final android = message.notification?.android;
 
       if (notification != null && android != null && !kIsWeb) {
-        final route = message.data['route'] as String? ?? '/home';
+        final payload = resolveNotificationTarget(
+              route: route ?? AppRouter.home,
+              dispatchId: dispatchId,
+              type: type,
+            ) ??
+            AppRouter.home;
+
         _localNotifications.show(
           id: notification.hashCode,
           title: notification.title,
@@ -109,31 +128,24 @@ class NotificationService {
               channelDescription: _channel.description,
               importance: Importance.max,
               priority: Priority.high,
-              icon: android.smallIcon ?? '@mipmap/ic_launcher',
+              icon: '@drawable/ic_notification',
+              color: const Color(0xFFD4AF37),
             ),
           ),
-          payload: route,
+          payload: payload,
         );
       }
     });
 
     // 6. Handle notification tap from background
-    FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-      final route = message.data['route'] as String?;
-      if (route != null) {
-        _handleNavigation(route);
-      }
-    });
+    FirebaseMessaging.onMessageOpenedApp.listen(_handleRemoteMessageTap);
 
     // 7. Handle cold start notification tap
     final initialMessage = await messaging.getInitialMessage();
     if (initialMessage != null) {
-      final route = initialMessage.data['route'] as String?;
-      if (route != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _handleNavigation(route);
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _handleRemoteMessageTap(initialMessage);
+      });
     }
 
     _initialized = true;
@@ -207,9 +219,26 @@ class NotificationService {
     }
   }
 
-  Future<void> _handleNavigation(String route) async {
+  Future<void> _handleRemoteMessageTap(RemoteMessage message) async {
+    final route = message.data['route']?.toString();
+    if (route == null || route.isEmpty) return;
+
+    await _handleNavigation(
+      route: route,
+      dispatchId: message.data['dispatch_id']?.toString(),
+      type: message.data['type']?.toString(),
+    );
+  }
+
+  Future<void> _handleNavigation({
+    required String route,
+    String? dispatchId,
+    String? type,
+  }) async {
     await handleNotificationNavigation(
       route: route,
+      dispatchId: dispatchId,
+      type: type,
       gate: AppRouter.gate,
       router: AppRouter.router,
     );
@@ -220,25 +249,72 @@ const allowedNotificationRoutes = <String>[
   '/home',
   '/payments',
   '/surveys',
+  '/survey-form',
   '/courses',
   '/course-materials',
 ];
+
+final _safeDispatchIdRegex = RegExp(r'^[a-zA-Z0-9_-]{1,64}$');
+
+/// يبني مسار التوجيه الآمن من بيانات الإشعار مع دعم الفتح المباشر للاستبيان عبر dispatch_id.
+String? resolveNotificationTarget({
+  required String route,
+  String? dispatchId,
+  String? type,
+  List<String> allowedRoutes = allowedNotificationRoutes,
+}) {
+  final uri = Uri.tryParse(route.trim());
+  if (uri == null || uri.path.isEmpty || !allowedRoutes.contains(uri.path)) {
+    return null;
+  }
+
+  final rawDispatchId =
+      dispatchId?.trim() ?? uri.queryParameters['dispatch_id']?.trim();
+  final hasValidDispatchId =
+      rawDispatchId != null && _safeDispatchIdRegex.hasMatch(rawDispatchId);
+
+  final isSurveyContext = type == 'survey_reminder' ||
+      uri.path == AppRouter.surveys ||
+      uri.path == AppRouter.surveyForm;
+
+  if (hasValidDispatchId && isSurveyContext) {
+    return Uri(
+      path: AppRouter.surveyForm,
+      queryParameters: {'dispatch_id': rawDispatchId},
+    ).toString();
+  }
+
+  return uri.path;
+}
 
 /// قرار ما بعد الفحص والتوجيه — معزول ومتاح للاختبار المستقل دون الحاجة لـ Firebase.
 Future<void> handleNotificationNavigation({
   required String route,
   required PasswordGate gate,
   required GoRouter router,
+  String? dispatchId,
+  String? type,
   Duration timeout = const Duration(seconds: 3),
   Duration maxAge = const Duration(minutes: 5),
   List<String> allowedRoutes = allowedNotificationRoutes,
 }) async {
-  if (!allowedRoutes.contains(route)) return;
+  final target = resolveNotificationTarget(
+    route: route,
+    dispatchId: dispatchId,
+    type: type,
+    allowedRoutes: allowedRoutes,
+  );
+  if (target == null) return;
 
   await gate.ensureFresh(
     maxAge: maxAge,
     timeout: timeout,
   );
 
-  router.push(route);
+  if (gate.status == PasswordGateStatus.clear && target != AppRouter.home) {
+    router.go(AppRouter.home);
+    router.push(target);
+  } else {
+    router.push(target);
+  }
 }

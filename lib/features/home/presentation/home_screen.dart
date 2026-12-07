@@ -1,4 +1,5 @@
 import '../../../core/services/notification_service.dart';
+import '../../../core/services/survey_badge_events.dart';
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -11,12 +12,14 @@ import '../../../core/services/trainee_session.dart';
 import '../../../core/utils/responsive.dart';
 import '../data/home_repository.dart';
 import '../../attendance/data/attendance_queue_service.dart';
+import '../../surveys/data/surveys_repository.dart';
 import 'widgets/next_session_card.dart';
 
 class HomeScreen extends StatefulWidget {
   final Future<TraineeProfile?> Function()? profileLoader;
   final Future<Map<String, dynamic>> Function()? statsLoader;
   final Future<Map<String, dynamic>?> Function()? nextSessionLoader;
+  final Future<int> Function()? pendingSurveysLoader;
   final TraineeProfile? initialProfile;
   final bool enableBackgroundServices;
 
@@ -25,6 +28,7 @@ class HomeScreen extends StatefulWidget {
     this.profileLoader,
     this.statsLoader,
     this.nextSessionLoader,
+    this.pendingSurveysLoader,
     this.initialProfile,
     this.enableBackgroundServices = true,
   });
@@ -33,16 +37,22 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   HomeRepository? _homeRepoInstance;
   HomeRepository get _homeRepo => _homeRepoInstance ??= HomeRepository();
+  SurveysRepository? _surveysRepoInstance;
+  SurveysRepository get _surveysRepo =>
+      _surveysRepoInstance ??= SurveysRepository();
   late Future<TraineeProfile?> _profileFuture;
   late Future<Map<String, dynamic>> _statsFuture;
   late Future<Map<String, dynamic>?> _nextSessionFuture;
+  late Future<int> _pendingSurveysFuture;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SurveyBadgeEvents.instance.addListener(_onSurveyBadgeChanged);
     _loadData();
     if (widget.enableBackgroundServices) {
       AttendanceQueueService.instance.startPeriodicSync();
@@ -52,10 +62,41 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    SurveyBadgeEvents.instance.removeListener(_onSurveyBadgeChanged);
     if (widget.enableBackgroundServices) {
       AttendanceQueueService.instance.stopPeriodicSync();
     }
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshPendingSurveys();
+    }
+  }
+
+  void _onSurveyBadgeChanged() {
+    if (!mounted) return;
+    _refreshPendingSurveys();
+  }
+
+  Future<int> _loadPendingSurveysCount() async {
+    if (widget.pendingSurveysLoader != null) {
+      return widget.pendingSurveysLoader!();
+    }
+    try {
+      return await _surveysRepo.getPendingSurveysCount();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  void _refreshPendingSurveys() {
+    setState(() {
+      _pendingSurveysFuture = _loadPendingSurveysCount();
+    });
   }
 
   void _loadData() {
@@ -64,13 +105,19 @@ class _HomeScreenState extends State<HomeScreen> {
     _statsFuture = (widget.statsLoader ?? () => _homeRepo.getHomeStats())();
     _nextSessionFuture =
         (widget.nextSessionLoader ?? () => _homeRepo.getNextSession())();
+    _pendingSurveysFuture = _loadPendingSurveysCount();
   }
 
   Future<void> _refresh() async {
     setState(() {
       _loadData();
     });
-    await Future.wait([_profileFuture, _statsFuture, _nextSessionFuture]);
+    await Future.wait([
+      _profileFuture,
+      _statsFuture,
+      _nextSessionFuture,
+      _pendingSurveysFuture,
+    ]);
   }
 
   Future<void> _confirmLogout() async {
@@ -422,14 +469,27 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
       SizedBox(height: Responsive.spacing(context, 12)),
-      _MenuItem(
-        data: _MenuItemData(
-          icon: Icons.assignment_outlined,
-          title: AppStrings.surveys,
-          subtitle: 'استبيانات الجلسات',
-          color: AppColors.gold,
-          onTap: () => context.push(AppRouter.surveys),
-        ),
+      FutureBuilder<int>(
+        future: _pendingSurveysFuture,
+        initialData: 0,
+        builder: (context, snapshot) {
+          final pendingCount = snapshot.data ?? 0;
+          return _MenuItem(
+            data: _MenuItemData(
+              icon: Icons.assignment_outlined,
+              title: AppStrings.surveys,
+              subtitle: pendingCount > 0
+                  ? 'لديك $pendingCount استبيان بانتظار إجابتك'
+                  : 'استبيانات الجلسات',
+              color: AppColors.gold,
+              badgeCount: pendingCount,
+              onTap: () async {
+                await context.push(AppRouter.surveys);
+                if (mounted) _refreshPendingSurveys();
+              },
+            ),
+          );
+        },
       ),
       SizedBox(height: Responsive.spacing(context, 12)),
       _MenuItem(
@@ -626,6 +686,7 @@ class _MenuItemData {
   final String title;
   final String subtitle;
   final Color color;
+  final int badgeCount;
   final VoidCallback onTap;
 
   _MenuItemData({
@@ -633,6 +694,7 @@ class _MenuItemData {
     required this.title,
     required this.subtitle,
     required this.color,
+    this.badgeCount = 0,
     required this.onTap,
   });
 }
@@ -644,6 +706,9 @@ class _MenuItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hasBadge = data.badgeCount > 0;
+    final badgeLabel = data.badgeCount > 9 ? '9+' : '${data.badgeCount}';
+
     return InkWell(
       onTap: data.onTap,
       borderRadius: BorderRadius.circular(16),
@@ -652,21 +717,47 @@ class _MenuItem extends StatelessWidget {
         decoration: BoxDecoration(
           color: AppColors.cardBg,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.divider),
+          border: Border.all(
+            color: hasBadge
+                ? AppColors.error.withValues(alpha: 0.6)
+                : AppColors.divider,
+          ),
         ),
         child: Row(
           children: [
-            Container(
-              padding: EdgeInsets.all(Responsive.spacing(context, 12)),
-              decoration: BoxDecoration(
-                color: data.color.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                data.icon,
-                color: data.color,
-                size: Responsive.iconSize(context, 26),
-              ),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  padding: EdgeInsets.all(Responsive.spacing(context, 12)),
+                  decoration: BoxDecoration(
+                    color: data.color.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    data.icon,
+                    color: data.color,
+                    size: Responsive.iconSize(context, 26),
+                  ),
+                ),
+                if (hasBadge)
+                  Positioned(
+                    top: -3,
+                    right: -3,
+                    child: Container(
+                      width: 11,
+                      height: 11,
+                      decoration: BoxDecoration(
+                        color: AppColors.error,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: AppColors.cardBg,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             SizedBox(width: Responsive.spacing(context, 16)),
             Expanded(
@@ -686,13 +777,36 @@ class _MenuItem extends StatelessWidget {
                     data.subtitle,
                     style: TextStyle(
                       fontSize: Responsive.fontSize(context, 12),
-                      color: AppColors.textSecondary,
+                      color:
+                          hasBadge ? AppColors.error : AppColors.textSecondary,
+                      fontWeight: hasBadge ? FontWeight.w600 : FontWeight.normal,
                       fontFamily: 'Cairo',
                     ),
                   ),
                 ],
               ),
             ),
+            if (hasBadge) ...[
+              Container(
+                key: const Key('surveys_pending_badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.error,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  badgeLabel,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    fontFamily: 'Cairo',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
             Icon(
               Icons.arrow_forward_ios,
               color: AppColors.gold,
